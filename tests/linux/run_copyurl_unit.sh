@@ -440,6 +440,20 @@ expect_log "keyboard focus is on another pane/tab"
 expect_log "Click the YouTube page itself"
 expect_nolog "The extension did not respond"
 
+note "diagnosis: page is not YouTube (no window titled YouTube anywhere)"
+new_sandbox
+# Class raises the browser, but no window is titled YouTube => a search-engine
+# results page (google.com/search Videos) rather than youtube.com. The old
+# message blamed the Aside split view and told the user to click a page that
+# does not exist.
+CU_TITLE_FAILS=1 run_flow_scenario "before" "-
+-"
+expect_rc 1
+expect_log "no extension trace written since the press"
+expect_log "no window titled '*YouTube*' exists"
+expect_log "That page is not YouTube"
+expect_nolog "keyboard focus is on another pane/tab"
+
 note "activate_youtube: class succeeds but the YouTube title is unfocusable"
 new_sandbox
 CU_TITLE_FAILS=1 run_flow_scenario "user-clipboard-before" "$URL_A"

@@ -41,7 +41,7 @@ set -uo pipefail
 # ----------------------------------------------------------------------------
 # Configuration
 # ----------------------------------------------------------------------------
-CONFIG_VERSION="v11 2026-10-27 title-steering"
+CONFIG_VERSION="v12 2026-10-31 not-youtube-diagnosis"
 
 # Substring matched (case-insensitive on the extension side) against window
 # titles to find the Gemini window. The PWA's title contains "Gemini".
@@ -356,13 +356,23 @@ diagnose_copy_failure() {
   if (( ${#files[@]} == 0 )); then
     log "diagnosis: no extension trace written since the press"
     if (( ${ACTIVATION_OK:-0} )); then
-      # The window came forward, so the keystroke had a browser to land in but
-      # no page received it. In Aside's split view the window can be raised
-      # while its CHATS pane keeps keyboard focus, so the trigger types into
-      # that pane instead of the YouTube tab. This is by far the most common
-      # real-world failure (75 of 80 in the field log), and calling it "the
-      # extension did not respond" sends the reader to reload a tab that was
-      # never the problem.
+      # Three causes look identical from "no trace", and naming the wrong one
+      # sends the reader to fix something that is not broken. The flag from
+      # activate_youtube separates them:
+      if (( ${YOUTUBE_TITLE_FOUND:-0} == 0 )); then
+        # No window anywhere is titled "*YouTube*". The page under the cursor is
+        # therefore NOT youtube.com — a Google/Bing search results page shows
+        # YouTube-looking thumbnails, but content.js only runs on youtube.com,
+        # so no keystroke can ever reach it. (Observed 2026-10-31: a
+        # google.com/search "Videos" tab.)
+        log "diagnosis: no window titled '*$YOUTUBE_TITLE_NEEDLE*' exists, so the hovered page is not YouTube"
+        log "diagnosis: search-engine result pages (google.com/search, bing.com) look similar but never load content.js"
+        DIAGNOSIS_HINT="That page is not YouTube. Open the video on youtube.com itself, then hover and press again."
+        return 0
+      fi
+      # A YouTube-titled window exists and was raised, yet no page saw the key:
+      # in Aside's split view the window can be raised while its CHATS pane
+      # keeps keyboard focus, so the trigger types into that pane instead.
       log "diagnosis: the browser window WAS raised, so the trigger was typed into it but no page saw it"
       log "diagnosis: keyboard focus is on another pane/tab of that window (Aside split view: the Chats pane keeps focus)"
       DIAGNOSIS_HINT="Click the YouTube page itself (so the video page has focus, not a side pane), then press Alt+A again."
@@ -432,6 +442,7 @@ activate_youtube() {
   # whose title actually says YouTube. Class first because a title match can hit
   # a Gemini chat whose title mentions YouTube after a summary.
   local class_ok=0
+  YOUTUBE_TITLE_FOUND=0
   if [[ -n "$BROWSER_WMCLASS" ]] && activate_window_by activateByWmClass "$BROWSER_WMCLASS"; then
     class_ok=1
   fi
@@ -440,6 +451,7 @@ activate_youtube() {
   # needle for the home page, whose title is just "YouTube".
   if activate_window_by_title " - $YOUTUBE_TITLE_NEEDLE" \
     || activate_window_by_title "$YOUTUBE_TITLE_NEEDLE"; then
+    YOUTUBE_TITLE_FOUND=1
     return 0
   fi
   if (( class_ok )); then
