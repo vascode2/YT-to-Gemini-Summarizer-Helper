@@ -14,6 +14,13 @@ Observable end state, in order of precedence:
 1. **The copied URL is the one under the cursor at press time.** Moving the mouse
    after the press must not change what is copied (Windows pins `origX/origY`);
    a stale `hoveredVideoUrl` must not win over the press-time thumbnail.
+   When nothing is under the cursor the URL is resolved in this order:
+   press-time thumbnail → **the video the page is showing** (`/watch?v=…`,
+   `/shorts/…`; the player, title and blank areas contain no video anchor, so
+   without this a press there answers "no video") → no-video failure. The page
+   fallback is extension-only and F24/F19-only: the Linux/macOS `]` (and the
+   Linux Aside `[`) triggers stay no-ops without a hover so typing is never
+   swallowed.
 2. **No default browser/profile changes.** Windows and Linux send through
    behavior already configured by the user (Gemini desktop app vs PWA, Aside
    panel); macOS targets the native `com.google.GeminiMacOS` app. A new browser

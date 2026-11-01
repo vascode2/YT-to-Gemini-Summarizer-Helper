@@ -36,12 +36,24 @@ AHK reads the title right after Alt+X and logs it.
 ## Failure-signature → cause map
 | Log signature | Likely cause | Fix |
 |---|---|---|
-| `beacon=null` | Hover state cleared before Alt+X arrived | Phase 3 Fix B (stale-hover retry) |
+| `beacon=null` | content.js fired but found no video anchor AND the page is not a watch/shorts page (1.3.6+ falls back to the page's own video there, so this now only happens on home/search/channel pages where the cursor is not over a video card). Two causes: the cursor really is not over a card (gap/blank/header/browser UI), or its recorded point is stale — it only updates on a page `pointermove`, so a cursor parked on a thumbnail since before the tab/extension loaded (or sitting over browser UI such as Aside's side panel) leaves `lastClientX/Y` stale or `-1`. Since 2026-11-01 the Windows fast path treats `null` as a definitive answer (it aborts the 800 ms wait immediately), then posts a `WM_MOUSEMOVE` at the press-time point and retries once — which fixes the stale case without adding anything to the success path. | If the retry also says `null`, re-hover a thumbnail and press again. |
+| `Fast-path: beacon=null — re-syncing hover at press point and retrying.` | The stale-pointer recovery above kicked in. | Nothing to do; if the following line is `clip_changed`, it worked. |
 | `beacon=execfail` then timeout | execCommand denied; async didn't resolve in 1500 ms | Phase 3 Fix A (await async + raise timeout) |
 | `beacon=asyncfail` | Browser clipboard API rejected | Check focus/permissions; consider falling back to ClipboardItem |
-| no beacon at all, repeated | Content script not running | Reload extension; check `chrome://extensions` for errors |
+| no beacon at all, repeated (`Copy failed: Extension not responding`) | Content script not running | Reload extension; check `chrome://extensions` for errors |
 | beacon=ok but `clipboard not a YouTube URL` | Clipboard sequence saw an unrelated update | Rare; investigate other clipboard writers |
 | All 3 attempts time out, no beacon, then recovers minutes later | Tab crashed / reloaded mid-session | Phase 3 Fix D (readiness gate) |
+
+## Failure feedback (Windows)
+A failed Windows Alt+A no longer ends in a silent TrayTip balloon (Focus Assist swallows those). The script draws an amber `!` toast at the press-time cursor, and logs `Copy failed: <text> (last beacon=…)`:
+
+| Toast | Beacon | Meaning |
+|---|---|---|
+| `No video under cursor — hover a thumbnail` | `null` | Extension fired; no video anchor at the press point. Re-hover and press again. |
+| `Extension not responding — reload the YouTube tab` | none | content.js never saw F24 — extension not loaded in that browser, or the tab is stale. |
+| `Clipboard is not a YouTube URL — copy failed` | `ok`/`asyncok` | Copy ran but the clipboard held something else; another clipboard writer raced it. |
+
+Disable with `kAhkFailureToast := false` (top of [../copy.ahk](../copy.ahk)) to fall back to TrayTips.
 
 ## Health checks
 - Extension loaded? In the YouTube tab DevTools console, `typeof window.__copyurlReady` should be `"boolean"` and `true`.

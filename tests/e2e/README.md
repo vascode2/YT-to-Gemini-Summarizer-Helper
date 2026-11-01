@@ -31,6 +31,19 @@ This harness instead loads the **real unpacked extension** into Brave via
      stale-hover regression — it must be video B, not A),
    - Send is clicked exactly once, and never while disabled.
 
+4. Scenario 2 — the **watch-page fallback** (extension v1.3.0). Serves an inline
+   `/watch?v=FALLBACK123` fixture (player + a recommendation card for a
+   *different* video) and fires `F24` (Windows trigger, dispatched as a synthetic
+   `keydown` because CDP cannot send F24), asserting:
+   - a press with the cursor over the player copies the **page's own** video,
+   - a press with the cursor over the recommendation card copies **that card**
+     (the hover path must win over the fallback),
+   - on a non-watch page with nothing hovered the beacon is still `null`, i.e.
+     the fallback never invents a URL.
+
+   Clipboard contents are read back from the page, which needs
+   `overridePermissions(base, ["clipboard-read", "clipboard-write"])`.
+
 ## Run it
 
 ```bash

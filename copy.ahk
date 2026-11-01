@@ -24,7 +24,7 @@
 ;    2. Hover the AHK tray icon — tooltip shows "YouTube-to-Gemini Helper <version>".
 ;    3. copyurl_log.txt — a "Script loaded. version=..." line is written on (re)load.
 ; =============================================================================
-kScriptVersion := "2026-10-13.2"
+kScriptVersion := "2026-11-01.2"
 
 ; Buffer one extra Alt+A press while a handler is running (otherwise it's silently dropped
 ; on a slow Gemini activation, which makes consecutive copies look like "the wrong URL pasted").
@@ -104,6 +104,12 @@ kAhkToast := false
 ; How long the AHK toast stays on screen (ms).
 kAhkToastMs := 1300
 
+; Show an AHK toast when Alt+A FAILS to copy, instead of the TrayTip balloon
+; (which Windows Focus Assist routinely swallows, making a failed press look
+; exactly like "the hotkey is not running"). There is no page-side bubble on a
+; failure — content.js returns before showToast — so this can never duplicate.
+kAhkFailureToast := true
+
 ; Surface the running version so you can confirm which build is live without
 ; opening the file: tray-icon tooltip + a log line on every (re)load.
 A_IconTip := "YouTube-to-Gemini Helper " . kScriptVersion
@@ -176,21 +182,23 @@ VerboseLog(msg) {
 ; click-through (+E0x20) and shown NoActivate, so it never steals focus or blocks
 ; the Gemini handoff that runs right after.
 ;
-; Style: rounded-corner pill, near-black translucent fill, a green check accent
-; and semibold white label — a modern "toast" look rather than a flat box.
+; Style: rounded-corner pill, near-black translucent fill, an accent glyph and a
+; semibold white label — a modern "toast" look rather than a flat box.
+; `ok` picks the accent: green check for success, amber "!" for a failure notice.
+; `ms` overrides the on-screen time (0 = kAhkToastMs).
 gCopiedToast := 0
-ShowCopiedToast(text, sx, sy) {
+ShowCopiedToast(text, sx, sy, ok := true, ms := 0) {
     global gCopiedToast, kAhkToastMs
     CloseCopiedToast()
     g := Gui("+AlwaysOnTop -Caption +ToolWindow +E0x20")
     g.BackColor := "1C1C1E"
     g.MarginX := 18
     g.MarginY := 11
-    ; Green check accent + white label, vertically aligned on the same baseline.
+    ; Accent glyph + white label, vertically aligned on the same baseline.
     ; Font is set BEFORE each Add so the control auto-sizes to the rendered text
     ; (setting it afterward would size to the default font and clip the label).
     g.SetFont("s12 w700", "Segoe UI")
-    g.Add("Text", "y12 c30D158", Chr(0x2713))           ; ✓
+    g.Add("Text", "y12 c" . (ok ? "30D158" : "FF9F0A"), ok ? Chr(0x2713) : "!")
     g.SetFont("s12 w600", "Segoe UI")
     g.Add("Text", "x+8 yp cF2F2F7", text)
     gCopiedToast := g
@@ -202,7 +210,7 @@ ShowCopiedToast(text, sx, sy) {
     if (rgn)
         DllCall("SetWindowRgn", "Ptr", g.Hwnd, "Ptr", rgn, "Int", true)
     WinSetTransparent(238, g.Hwnd)
-    SetTimer(CloseCopiedToast, -Abs(kAhkToastMs))
+    SetTimer(CloseCopiedToast, -Abs(ms > 0 ? ms : kAhkToastMs))
 }
 CloseCopiedToast() {
     global gCopiedToast
@@ -809,7 +817,7 @@ SyncChromiumHoverThorough(topHwnd) {
  * wherever the user has since moved it. PostMessage-only: the real OS cursor is
  * left where the user moved it (we don't fight their hand).
  */
-SyncChromiumHoverAtScreenPoint(topHwnd, sx, sy) {
+SyncChromiumHoverAtScreenPoint(topHwnd, sx, sy, light := false) {
     render := ChromeLargestRenderHwnd(topHwnd)
     if !render
         return false
@@ -820,6 +828,17 @@ SyncChromiumHoverAtScreenPoint(topHwnd, sx, sy) {
         return false
     cx := NumGet(pt, 0, "Int")
     cy := NumGet(pt, 4, "Int")
+    if (light) {
+        ; Fast path: only needs content.js to RECORD the press-time point (a single
+        ; WM_MOUSEMOVE updates its lastClientX/Y), so skip the ~105 ms multi-delta
+        ; hover-intent loop. Two posts 12 ms apart so the browser's message loop has
+        ; certainly dispatched the first one before F24 is sent.
+        PostMouseMove(render, cx, cy)
+        Sleep(12)
+        PostMouseMove(render, cx, cy)
+        Sleep(8)
+        return true
+    }
     for delta in [[0,0],[2,0],[0,2],[-2,0],[0,-2],[1,1],[0,0]] {
         PostMouseMove(render, cx + delta[1], cy + delta[2])
         Sleep(15)
@@ -920,25 +939,45 @@ StartNewGeminiChat(gem) {
  */
 TryCopyOnce(timeoutMs, hwnd := 0) {
     seqBefore := ClipboardSequence()
+    ; Snapshot the title BEFORE triggering. content.js leaves its beacon suffix in the
+    ; title for ~700 ms, so a quick second press can otherwise read the PREVIOUS
+    ; press's tag. A beacon only counts as THIS press's verdict when the title changed
+    ; (a stale tag leaves it byte-identical), which keeps the fast-abort below safe.
+    titleBefore := ""
+    if hwnd {
+        try titleBefore := WinGetTitle(hwnd)
+    }
     tStart := A_TickCount
     SendInput("{F24}")
     deadline := tStart + timeoutMs
     beaconSeen := ""
     Loop {
         if (hwnd && beaconSeen = "") {
-            b := ReadTitleBeacon(hwnd)
-            if (b != "")
-                beaconSeen := b
+            try curTitle := WinGetTitle(hwnd)
+            if (curTitle != titleBefore) {
+                b := ReadTitleBeacon(hwnd)
+                if (b != "")
+                    beaconSeen := b
+            }
         }
         if (ClipboardSequence() != seqBefore) {
             VerboseLog("clip_changed elapsed=" . (A_TickCount - tStart) . " beacon=" . beaconSeen)
             return { ok: true, beacon: beaconSeen }
         }
+        ; Definitive "no video under the cursor": content.js returns BEFORE it writes
+        ; the clipboard, so waiting out the timeout cannot change the outcome. Bail out
+        ; now so the caller can re-sync/retry (or show the failure toast) immediately
+        ; instead of stalling ~800 ms per attempt.
+        if (beaconSeen = "null")
+            return { ok: false, beacon: "null" }
         if (A_TickCount >= deadline) {
             if (hwnd && beaconSeen = "") {
-                b := ReadTitleBeacon(hwnd)
-                if (b != "")
-                    beaconSeen := b
+                try curTitle := WinGetTitle(hwnd)
+                if (curTitle != titleBefore) {
+                    b := ReadTitleBeacon(hwnd)
+                    if (b != "")
+                        beaconSeen := b
+                }
             }
             VerboseLog("clip_timeout elapsed=" . (A_TickCount - tStart) . " beacon=" . (beaconSeen = "" ? "none" : beaconSeen))
             return { ok: false, beacon: beaconSeen }
@@ -1037,6 +1076,10 @@ RunFlow(target) {
     success := false
     pickedHwnd := 0
     pickedExe := ""
+    ; Beacon of the LAST failed attempt: "" = extension never answered (it did not
+    ; see F24 at all), otherwise content.js's verdict (null/execfail/asyncfail).
+    ; Reported to the user so "did nothing" is never the whole story.
+    lastBeacon := ""
 
     ; ---- FAST PATH ---------------------------------------------------------
     ; If a YouTube tab is already in front, copy the hovered video RIGHT NOW,
@@ -1060,7 +1103,22 @@ RunFlow(target) {
     if (fgInfo) {
         SendInput("{LAlt up}{RAlt up}")
         DebugLog("Fast-path: foreground YouTube in " . fgInfo.exe . " — copying hovered video immediately.")
+        ; Trigger FIRST, with nothing in front of it: this is the latency-critical path
+        ; (the "Copied!" bubble appears when content.js writes the clipboard, so any
+        ; work done before F24 delays the confirmation the user actually watches).
         res := TryCopyOnce(kCopyAttemptTimeoutMs, fgInfo.hwnd)
+        ; Only if content.js answered "no video" is the page's pointer state suspect:
+        ; it resolves the hover from the LAST pointermove it saw, so a cursor that has
+        ; not moved inside the page since the tab/extension loaded (or that sits over
+        ; browser UI such as Aside's side panel) leaves that point stale or -1. Posting
+        ; WM_MOUSEMOVE at the PRESS-TIME point (PostMessage-only: the real cursor is
+        ; never moved) fixes it, and the retry then has a real chance — unlike the old
+        ; same-point retries. Costs nothing when the hover was already live.
+        if (!res.ok && res.beacon = "null") {
+            DebugLog("Fast-path: beacon=null — re-syncing hover at press point and retrying.")
+            SyncChromiumHoverAtScreenPoint(fgInfo.hwnd, origX, origY, true)
+            res := TryCopyOnce(kCopyAttemptTimeoutMs, fgInfo.hwnd)
+        }
         if (res.ok) {
             success := true
             pickedHwnd := fgInfo.hwnd
@@ -1071,6 +1129,7 @@ RunFlow(target) {
             ; (The "Copied!" toast dwell is applied in the common section below,
             ; so both the fast and slow paths get it.)
         } else {
+            lastBeacon := res.beacon
             DebugLog("Fast-path copy failed (beacon=" . (res.beacon = "" ? "none" : res.beacon) . ") — falling back to activation flow.")
         }
     }
@@ -1140,6 +1199,7 @@ RunFlow(target) {
                     break
                 }
                 DebugLog("Copy attempt " . attempt . " on " . pickedExe . " timed out (beacon=" . (res.beacon = "" ? "none" : res.beacon) . ").")
+                lastBeacon := res.beacon
                 ; Fast-fail: if extension didn't fire at all (beacon=none),
                 ; further retries on the same browser won't help.
                 if (kFastFailOnNoBeacon && res.beacon = "") {
@@ -1159,7 +1219,22 @@ RunFlow(target) {
     }
 
     if !success {
-        TrayTip("YouTube copy timed out across all browsers — hover a thumbnail and try again.", "YouTube-to-Gemini Helper")
+        ; The old behaviour was a TrayTip balloon only, which Windows Focus Assist
+        ; routinely swallows — a failed press then looked identical to "the hotkey
+        ; is not running". Answer at the cursor instead, and say WHICH leg failed:
+        ;   beacon=none → content.js never saw F24 (extension not loaded in that
+        ;                 browser, or the tab is stale) → reload the tab.
+        ;   beacon=null → it DID fire but found no video anchor at the press point
+        ;                 (cursor in a gap/blank area or over browser UI) → re-hover.
+        if (lastBeacon = "")
+            failMsg := "Extension not responding — reload the YouTube tab"
+        else
+            failMsg := "No video under cursor — hover a thumbnail"
+        DebugLog("Copy failed: " . failMsg . " (last beacon=" . (lastBeacon = "" ? "none" : lastBeacon) . ")")
+        if (kAhkFailureToast)
+            ShowCopiedToast(failMsg, origX, origY, false, 2200)
+        else
+            TrayTip(failMsg, "YouTube-to-Gemini Helper")
         return
     }
 
@@ -1195,7 +1270,10 @@ RunFlow(target) {
     }
     if !ClipboardTextLooksLikeYouTubeUrl(clipUrl) {
         DebugLog("Clipboard not a YouTube URL: " . SubStr(clipUrl, 1, 120))
-        TrayTip("Clipboard does not look like a YouTube URL — copy may have failed.", "YouTube-to-Gemini Helper")
+        if (kAhkFailureToast)
+            ShowCopiedToast("Clipboard is not a YouTube URL — copy failed", origX, origY, false, 2200)
+        else
+            TrayTip("Clipboard does not look like a YouTube URL — copy may have failed.", "YouTube-to-Gemini Helper")
         return
     }
     DebugLog("Got URL: " . clipUrl)

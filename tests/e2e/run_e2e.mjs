@@ -35,6 +35,17 @@ function readPasteSuffix() {
   return m[1];
 }
 
+// A /watch page with NO video anchor in the player/description area, plus one
+// recommendation card for a DIFFERENT video: proves the page fallback fires when
+// nothing is hovered AND that a hovered card still wins over it.
+const WATCH_HTML = `<!doctype html><html><head><title>Some Video - YouTube</title></head>
+<body style="margin:0;font:16px sans-serif">
+  <ytd-rich-item-renderer style="display:block;width:400px;height:200px">
+    <a id="rec" href="/watch?v=RECCARD9999" style="display:block;width:400px;height:200px;background:#448">rec</a>
+  </ytd-rich-item-renderer>
+  <div id="movie_player" style="width:900px;height:400px;background:#222;color:#fff">player</div>
+</body></html>`;
+
 // ---- tiny helpers ----------------------------------------------------------
 const log = (...a) => console.log("[e2e]", ...a);
 const fail = (msg) => { console.error("\n  FAIL  " + msg + "\n"); process.exitCode = 1; };
@@ -108,6 +119,7 @@ function startServer() {
   const routes = {
     "/youtube": path.join(FIXTURES, "youtube.html"),
     "/gemini": path.join(FIXTURES, "gemini.html"),
+    "/watch": WATCH_HTML,
   };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, "http://localhost");
@@ -115,7 +127,7 @@ function startServer() {
     const file = routes[url.pathname];
     if (!file) { res.writeHead(404); res.end("not found"); return; }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    res.end(fs.readFileSync(file));
+    res.end(file.startsWith("<!") ? file : fs.readFileSync(file));
   });
   return new Promise((resolve) => {
     server.listen(0, "127.0.0.1", () => resolve({ server, port: server.address().port }));
@@ -135,7 +147,7 @@ function buildTempExtension() {
   // Repoint content-script matches at the local fixture server. Match patterns
   // ignore the port, so http://localhost/youtube* matches any localhost port.
   manifest.content_scripts = [
-    { matches: ["http://localhost/youtube*"], js: ["content.js"], run_at: "document_idle", all_frames: false },
+    { matches: ["http://localhost/youtube*", "http://localhost/watch*"], js: ["content.js"], run_at: "document_idle", all_frames: false },
     { matches: ["http://localhost/gemini*"], js: ["gemini.js"], run_at: "document_idle", all_frames: false },
   ];
   fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest, null, 2));
@@ -179,6 +191,8 @@ async function main() {
   const results = {};
   try {
     const base = `http://localhost:${port}`;
+    // scenario 2 reads the clipboard back from the page.
+    await browser.defaultBrowserContext().overridePermissions(base, ["clipboard-read", "clipboard-write"]);
 
     // Open Gemini FIRST so gemini.js is registered as a storage listener before
     // the payload is queued (mirrors "Gemini tab already open" in real use).
@@ -241,6 +255,50 @@ async function main() {
 
     if (gem.sendClickedWhileDisabled === 0) log("  PASS  Send was never clicked while disabled");
     else fail(`Send clicked while disabled ${gem.sendClickedWhileDisabled}x`);
+
+    // ---- scenario 2: watch-page fallback (v1.3.0) -------------------------
+    // On a watch page the player, title and blank areas hold no
+    // `a[href="/watch?v=…"]`, so before v1.3.0 a press there answered
+    // "no video" even though the user meant the video being watched.
+    const watch = await browser.newPage();
+    watch.on("pageerror", (e) => log("watch.pageerror:", e.message));
+    await watch.goto(`${base}/watch?v=FALLBACK123`, { waitUntil: "domcontentloaded" });
+    await watch.bringToFront();
+    await sleep(400);
+    const readClipboard = () =>
+      watch.evaluate(() => navigator.clipboard.readText().catch((e) => "ERR:" + e.message));
+    const pressF24 = () =>
+      watch.evaluate(() =>
+        document.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "F24", code: "F24", bubbles: true, cancelable: true })
+        )
+      );
+
+    await watch.mouse.move(600, 400, { steps: 2 }); // inside #movie_player
+    await sleep(150);
+    await pressF24();
+    await sleep(400);
+    const beacon = await watch.evaluate(() => document.title);
+    const clipFallback = await readClipboard();
+    results.watchFallback = { beacon: /\[CU:(\w+)\]/.exec(beacon)?.[1] ?? null, clipboard: clipFallback };
+    if (/\[CU:ok\]/.test(beacon)) log("  PASS  press over the player resolves to the page's video (beacon ok)");
+    else fail(`watch-page press did not succeed (title ${JSON.stringify(beacon)})`);
+    if (clipFallback === "https://www.youtube.com/watch?v=FALLBACK123") log("  PASS  clipboard = the page's own video URL");
+    else fail(`clipboard = ${JSON.stringify(clipFallback)} (expected the page's video)`);
+
+    // A hovered recommendation card must still win over the fallback.
+    const recBox = await watch.$eval("#rec", (el) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+    });
+    await watch.mouse.move(recBox.x, recBox.y, { steps: 4 });
+    await sleep(150);
+    await pressF24();
+    await sleep(400);
+    const clipCard = await readClipboard();
+    results.watchFallbackCard = clipCard;
+    if (clipCard === "https://www.youtube.com/watch?v=RECCARD9999") log("  PASS  hovered recommendation card still wins over the fallback");
+    else fail(`hovered card copied ${JSON.stringify(clipCard)} (expected RECCARD9999)`);
   } catch (err) {
     fail("harness error: " + err.stack);
   } finally {

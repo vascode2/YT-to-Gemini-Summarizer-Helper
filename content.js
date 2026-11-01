@@ -228,6 +228,31 @@
   }
 
   /**
+   * The video this PAGE is showing (watch or shorts), independent of the cursor.
+   * Used as a fallback when the pointer is not over a video card: on a watch page
+   * the player, title, comment box and blank areas contain no
+   * `a[href="/watch?v=…"]` at all, so hovering them used to answer "no video"
+   * even though the user clearly meant the video they are watching.
+   * Returns null on any non-video page (home, search, channel, playlist…).
+   */
+  function currentPageVideoUrl() {
+    try {
+      const url = new URL(location.href);
+      if (url.pathname === "/watch") {
+        const videoId = url.searchParams.get("v");
+        return videoId ? `https://www.youtube.com/watch?v=${videoId}` : null;
+      }
+      const shortsMatch = url.pathname.match(/^\/shorts\/([a-zA-Z0-9_-]+)/);
+      if (shortsMatch) {
+        return `https://www.youtube.com/watch?v=${shortsMatch[1]}`;
+      }
+    } catch {
+      // ignore malformed URLs
+    }
+    return null;
+  }
+
+  /**
    * Walk up the DOM from an element to find the closest <a> with a video href.
    * If the direct ancestor walk fails (e.g. YouTube's hover preview overlay is
    * a sibling of the <a>, not a child), fall back to finding the nearest
@@ -410,6 +435,23 @@
           visible: document.visibilityState,
         };
         diag("trigger_keydown", ctx);
+
+        if (!hoveredVideoUrl) {
+          // No video card under the pointer. On a watch/shorts page that is normal —
+          // the player, the title, the comment box and blank space hold no
+          // `a[href="/watch?v=…"]` — and the user means the video they are watching,
+          // so fall back to the page's own video. The "]" / "[" triggers are
+          // excluded: on Linux they are typed keys and must stay a no-op unless a
+          // video is actually hovered, otherwise normal typing would be swallowed.
+          if (!isBracketKey && !isAsideKey) {
+            const pageUrl = currentPageVideoUrl();
+            if (pageUrl) {
+              hoveredVideoUrl = pageUrl;
+              hoveredElement = document.querySelector("ytd-player, #player, #movie_player");
+              diag("fallback_page_video", { url: pageUrl, x: lastClientX, y: lastClientY });
+            }
+          }
+        }
 
         if (!hoveredVideoUrl) {
           setBeacon("null");

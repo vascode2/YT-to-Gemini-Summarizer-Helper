@@ -52,7 +52,7 @@ git config core.hooksPath .githooks
 
 1. Install AutoHotkey v2 and double-click this repository's `copy.ahk`.
 2. Confirm the **H** tray icon appears.
-3. Hover a YouTube thumbnail and press **Alt+A** (or **Alt+Z** in Aside).
+3. Hover a YouTube thumbnail and press **Alt+A** (or **Alt+Z** in Aside). On a watch page no hover is needed — with nothing under the cursor the extension copies the video the page is showing.
 4. For auto-start, point a Startup shortcut at `AutoHotkey64.exe "<repo path>\copy.ahk"`.
 
 ## 3. Use Gemini desktop (Alt+A)
