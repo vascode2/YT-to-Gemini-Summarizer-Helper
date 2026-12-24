@@ -87,7 +87,8 @@ if (( fail == 0 )); then ok "all $n_sym CopyURL symbols present in the live file
 note "fix markers (one per regression that has actually happened)"
 # name | regex that must appear in the LIVE file | origin
 markers=(
-  'native Gemini app target|geminiBundleId = "com\.google\.GeminiMacOS"|2026-07-27 (PWA -> native app)'
+  'native Gemini app target|^[[:blank:]]*(local geminiBundleId = )?"com\.google\.GeminiMacOS",?$|2026-07-27 (PWA -> native app)'
+  'visible Gemini window preferred|candidate:isStandard\(\) and candidate:isVisible\(\)|2026-12-24'
   'trigger "]" targeted at the YouTube app|keyStroke\(\{\}, "\]", 0, ytApp\)|2026-07-17 (untargeted keystroke missed Brave)'
   'AX send-button submit|function pressGeminiSendButton|2026-07-17 (Return is ignored by Gemini)'
   'send-button enabled probe|function isGeminiSendEnabled|2026-07-17'

@@ -7,28 +7,19 @@
 -- 4) Paste "summarize this video: <url>" and press Enter
 -- 5) Restore clipboard to plain URL
 
-local CONFIG_VERSION = "v23 2026-07-27 native Gemini.app instead of Safari-WebApp PWA"
+local CONFIG_VERSION = "v75 2026-12-24 CopyURL: prefer a visible Gemini window over a hidden one"
 
 local hotkey = {"alt"}
 local key = "z"
 
 local youtubeApps = { "Brave Browser", "Google Chrome" }
 local geminiTitleNeedle = "gemini"
--- Bundle ID of the Gemini target app. When set, the Gemini window lookup
--- prefers any window from this app over title-substring matching.
--- Title-substring matching alone is unsafe: a YouTube video whose title contains
--- "Gemini" (e.g. tutorials) lives in a Brave window and would otherwise be
--- selected as the "Gemini" target — causing the paste to land in Brave.
---
--- 2026-07-27: switched from the Safari Web App (PWA) install to the official
--- native Gemini macOS app (com.google.GeminiMacOS, installed from
--- https://gemini.google/mac/). The native app embeds its chat UI in a WKWebView
--- (confirmed via AX-tree dump: `CanvasWKWebView` in the binary), so the same
--- accessibility-driven composer/send-button approach still applies — only the
--- AX labels differ (see pressGeminiSendButton/isGeminiSendEnabled below). The
--- old PWA bundle ID is kept below, commented, for quick rollback.
-local geminiBundleId = "com.google.GeminiMacOS"
--- local geminiBundleId = "com.apple.Safari.WebApp.0D968D29-0354-49AB-9CD2-1B1FA685FFBB" -- old PWA
+-- Native Gemini wins when both apps have visible windows. The Safari Web App
+-- bundle ID is specific to its installation.
+local geminiBundleIds = {
+  "com.google.GeminiMacOS",
+  "com.apple.Safari.WebApp.0D968D29-0354-49AB-9CD2-1B1FA685FFBB",
+}
 local pasteSuffix = " 한국어로 요약해 줘"
 
 -- Seconds to keep the YouTube window frontmost after a successful copy, before
@@ -69,15 +60,19 @@ local function findWindowByTitleNeedle(needle)
 end
 
 local function findGeminiWindow()
-  if geminiBundleId and geminiBundleId ~= "" then
-    local app = hs.application.applicationsForBundleID(geminiBundleId)[1]
-    if app then
+  local background
+  for _, bundleId in ipairs(geminiBundleIds) do
+    for _, app in ipairs(hs.application.applicationsForBundleID(bundleId)) do
       local win = app:mainWindow() or app:focusedWindow()
-      if win then return win end
-      local wins = app:allWindows()
-      if wins[1] then return wins[1] end
+      if win and win:isStandard() and win:isVisible() then return win end
+      background = background or win
+      for _, candidate in ipairs(app:allWindows()) do
+        if candidate:isStandard() and candidate:isVisible() then return candidate end
+        background = background or candidate
+      end
     end
   end
+  if background then return background end
   -- Fallback: title-substring scan, but skip any window owned by the browsers
   -- (a YouTube video whose title contains "Gemini" would otherwise match).
   local needleLower = lower(geminiTitleNeedle)
