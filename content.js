@@ -54,6 +54,9 @@
   // is listed in Aside-Linux's .local/companion-extensions.json. Must be called
   // from the keydown handler: opening the panel needs the key press's gesture.
   const ASIDE_EXTENSION_ID = "fjdhphbdlfjogobdofoaagnlnkoibdge";
+  // Only Linux uses extension-driven sends. On macOS both shortcuts copy
+  // first and Hammerspoon chooses the destination; don't also send from a tab.
+  const LINUX_HANDOFF_SUPPORTED = /Linux/.test(navigator.userAgent) && !/Android/.test(navigator.userAgent);
 
   function sendToAside(url) {
     try {
@@ -392,10 +395,8 @@
   // !altKey here: the GNOME hotkey is Alt+A, so the user is often still holding
   // Alt when copyurl.sh types "]" microseconds later — requiring !altKey made the
   // first press fail (it only worked once Alt was released). Ctrl/Meta are still
-  // excluded so it won't collide with browser/OS chords. On macOS, Gemini runs
-  // as a separate Safari Web App (see Hammerspoon's geminiBundleId), which never
-  // loads this extension, so isBracketKey's queueGeminiPaste() call (Linux-only,
-  // writes to chrome.storage.local for gemini.js) is an inert no-op there.
+  // excluded so it won't collide with browser/OS chords. On macOS both
+  // shortcuts use this as a copy-only trigger.
   document.addEventListener(
     "keydown",
     (e) => {
@@ -424,6 +425,7 @@
         // For the "]" trigger, only act when we actually have a hovered video so
         // normal "]" typing (search box, comments) is never swallowed.
         if ((isBracketKey || isAsideKey) && !hoveredVideoUrl) {
+          setBeacon("null");
           return; // let the keystroke through
         }
 
@@ -464,10 +466,10 @@
 
         // Linux flow: queue the Korean prompt + URL for the Gemini content script,
         // which inserts and submits it via the DOM (ydotool cannot type Korean).
-        if (isBracketKey) {
+        if (isBracketKey && LINUX_HANDOFF_SUPPORTED) {
           queueGeminiPaste(hoveredVideoUrl);
         }
-        if (isAsideKey) {
+        if (isAsideKey && LINUX_HANDOFF_SUPPORTED) {
           sendToAside(hoveredVideoUrl);
         }
 

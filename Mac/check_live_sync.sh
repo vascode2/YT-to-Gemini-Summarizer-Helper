@@ -66,16 +66,16 @@ note "CopyURL symbols defined in the tracked file must exist in the live file"
 # Auto-derived, so newly added functions are covered without editing this script.
 symbols="$(
   {
-    grep -oE '^local function [A-Za-z_][A-Za-z0-9_]*' "$REPO_INIT" | awk '{print $3}'
-    grep -oE 'hs\.urlevent\.bind\("copyurl-[a-z-]+"' "$REPO_INIT" | grep -oE 'copyurl-[a-z-]+'
-    grep -oE 'hs\.hotkey\.bind\([^)]*\)' "$REPO_INIT" | head -1
+    grep -oE '^local function [A-Za-z_][A-Za-z0-9_]*' <<<"$repo_section" | awk '{print $3}'
+    grep -oE 'hs\.urlevent\.bind\("copyurl-[a-z-]+"' <<<"$repo_section" | grep -oE 'copyurl-[a-z-]+'
+    grep -oE 'hs\.hotkey\.bind\([^)]*\)' <<<"$repo_section"
   } | sort -u
 )"
 n_sym=0
 while IFS= read -r sym; do
   [[ -n "$sym" ]] || continue
   n_sym=$((n_sym + 1))
-  if grep -qF -- "$sym" "$LIVE_INIT"; then
+  if grep -qF -- "$sym" <<<"$live_section"; then
     :
   else
     bad "live file is missing '$sym' (present in tracked config)"

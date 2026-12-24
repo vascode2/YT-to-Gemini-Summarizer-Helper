@@ -97,7 +97,7 @@ function isBrandedChrome(bin) {
     const v = execFileSync(bin, ["--version"], {
       encoding: "utf8", timeout: 10000, stdio: ["ignore", "pipe", "ignore"],
     }).trim();
-    return /^Google Chrome /i.test(v);
+    return /^Google Chrome (?!for Testing\b)/i.test(v);
   } catch {
     return false;
   }
@@ -204,6 +204,7 @@ async function main() {
 
     // Open YouTube and perform a real hover + trigger.
     const yt = await browser.newPage();
+    await yt.setUserAgent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36");
     yt.on("console", (m) => log("yt.console:", m.text()));
     yt.on("pageerror", (e) => log("yt.pageerror:", e.message));
     await yt.goto(`${base}/youtube`, { waitUntil: "domcontentloaded" });
@@ -255,6 +256,22 @@ async function main() {
 
     if (gem.sendClickedWhileDisabled === 0) log("  PASS  Send was never clicked while disabled");
     else fail(`Send clicked while disabled ${gem.sendClickedWhileDisabled}x`);
+
+    // On macOS the hotkey's bracket event copies but must not submit in a
+    // Gemini browser tab alongside Hammerspoon's desktop handoff.
+    await yt.setUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/137.0.0.0 Safari/537.36");
+    await yt.reload({ waitUntil: "domcontentloaded" });
+    await yt.bringToFront();
+    await sleep(400);
+    await yt.mouse.move(boxA.x, boxA.y, { steps: 4 });
+    await yt.keyboard.press("BracketRight");
+    const macClipboard = await yt.evaluate(() => navigator.clipboard.readText());
+    if (macClipboard === "https://www.youtube.com/watch?v=VIDEO_AAAAAAA") log("  PASS  macOS bracket copies the hovered URL");
+    else fail(`macOS bracket copied ${JSON.stringify(macClipboard)}`);
+    await sleep(1500);
+    const macSendCount = await gemini.evaluate(() => window.__geminiState().sendClicked);
+    if (macSendCount === gem.sendClicked) log("  PASS  macOS bracket does not send to a Gemini browser tab");
+    else fail("macOS bracket also sent to a Gemini browser tab");
 
     // ---- scenario 2: watch-page fallback (v1.3.0) -------------------------
     // On a watch page the player, title and blank areas hold no

@@ -34,9 +34,9 @@ Observable end state, in order of precedence:
 
 | Step | Windows (`copy.ahk`) | macOS (`init.lua`) | Linux (`copyurl.sh`) | Shared extension |
 |---|---|---|---|---|
-| Trigger | `$!a::` (F24 to content.js, title beacon) | Option+Z → `]` keystroke | Alt+A → `ydotool type "]"` | `content.js` acts on key while hovering |
+| Trigger | `$!a::` (F24 to content.js, title beacon) | Option+A for Gemini, Option+Z for Aside; both send `]` | Alt+A → `ydotool type "]"` | `content.js` acts on key while hovering |
 | Copy detect | AHK polls clipboard, reads `beacon=` from title | Hammerspoon polls pasteboard, `beacon=` from title | `copyurl.sh` polls `wl-paste` / `xclip -o` | writes URL to clipboard |
-| Handoff | UIA fill Gemini desktop composer | AX `AXValue` set into native-app composer | `chrome.storage` → `gemini.js` inserts + clicks send | `content.js` queues URL+`PASTE_SUFFIX` |
+| Handoff | UIA fill Gemini desktop composer | Hammerspoon fills the selected Gemini or Aside composer | `chrome.storage` → `gemini.js` inserts + clicks send | `content.js` queues URL+`PASTE_SUFFIX` for the Linux Gemini flow |
 | Summary suffix | `한국어로 요약해 줘` | `한국어로 요약해 줘` | `한국말로 요약해줘` (== `PASTE_SUFFIX`) | `PASTE_SUFFIX` in `content.js` |
 
 > The suffix string differs per platform by design; the tests read it from

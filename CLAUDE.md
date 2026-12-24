@@ -109,6 +109,7 @@ No background script, no native messaging, no host permissions beyond the YouTub
 |2026-11-01|**Extension: watch/shorts page fallback (v1.3.6).** New `currentPageVideoUrl()` in [content.js](content.js); the F24/F19 handler now falls back to the page's own video id when no video anchor is under the pointer, and anchors the "Copied!" bubble to `ytd-player, #player, #movie_player`. The `]` / `[` triggers are explicitly excluded (`isBracketKey`, `isAsideKey`), so Linux/macOS behaviour is unchanged — `]` stays a no-op unless a video is actually hovered. manifest `version` → 1.3.6 (origin was already at 1.3.5 when this landed, hence a rebase) so the reload can be confirmed (`window.__copyurlVersion`).|Every remaining `beacon=null` in `copyurl_log.txt` came from a **watch page** where the cursor sat in the player / title / blank area — those regions contain no `a[href="/watch?v=…"]` at all, so the anchor walk can never succeed there, no matter how the pointer state is synced. Evidence: the successful presses were either home-page thumbnails (title `YouTube - Aside`, e.g. 01:28:48 at x=662) or a watch page's right-hand recommendation card (01:29:08 at x=2008), while all failures were at x≈1857–1925 / y≈344–566 — the player column. Hovering a card still wins (the anchor path runs first), so "copy that recommendation" keeps working; the fallback only fires when nothing resolves. Verified in a real Chromium with the real unpacked extension (`tests/e2e/run_e2e.mjs`, now a permanent scenario 2 served from an inline `/watch` fixture): press over the player → beacon `ok` + clipboard = the page's video; press over a recommendation card → that card's URL; home page with no hovered card → still `null` (no bogus copy). URL parsing also unit-tested over 9 cases (watch with `t`/`list` params, shorts, bare `/watch`, home, search, channel, playlist): 9/9. The paste-format assertions now read the suffix from `content.js` (`readPasteSuffix()`), which is what the same day's Linux work introduced — the local branch had hardcoded the reverse order. Requires reloading the extension in `aside://extensions` and reloading the YouTube tab.|
 |2026-11-01|**omp hook: auto-commit + push when a turn leaves meaningful, verified changes** — `.omp/hooks/post/auto-commit-push.ts`. Runs on `session_stop` (main session only, so parallel subagents can't produce fragmented commits). Commits ONLY files that changed since the session started / the last auto-commit (content-hash baseline), so WIP that was already dirty is never swept in. "Meaningful" = a real content change (CRLF/whitespace-only churn ignored via `git diff --ignore-cr-at-eol -w`) AND all gates pass: no merge/rebase/cherry-pick in progress, attached HEAD, no conflict markers, `node --check` on changed JS, AutoHotkey `/validate` when `copy.ahk` changed. A failed gate leaves the tree untouched, says why, and is retried at the next stop. Push is a plain `git push` (never forced, never pulls); a rejected push is reported and left for the user. Kill switch: env `OMP_AUTOPUSH=0` or file `.omp/autopush.off`; `OMP_AUTOPUSH=commit` = commit without pushing. Needs an omp restart to load.|There was no omp hook before; the only automation was git-level. This repo's local `core.hooksPath=.githooks` (docs AUTO block only) **shadows** the global `~/.githooks`, so the global `post-commit` auto-push and `auto-commit-watch` do NOT run here (and the watcher's scheduled task `auto-commit-watch` is Disabled, repo not opted in via `autocommit.enable`) — hence commits here were never auto-pushed. A file-save watcher was rejected for this repo: it would commit half-finished edits mid-turn, while `session_stop` commits only after the agent's turn is done and verified. Tested with a harness (temp repo + bare remote, real git): no-change → no commit; real change → commit+push with WIP untouched; JS syntax error → blocked; conflict markers → blocked; CRLF-only churn → ignored; kill switch → no-op; remote ahead → push rejected and reported, remote untouched; MERGE_HEAD present → blocked. Not verified: loading inside a live omp session (requires restart) and the AutoHotkey gate on a real copy.ahk change.|
 |2026-12-24|macOS Gemini shortcut prefers a visible Gemini window over a hidden one. Native Gemini still wins when both it and the configured Safari Web App are visible.|The copy toast appeared while prompts went to a hidden native Gemini window instead of the visible Gemini-web window.|
+|2026-12-24|Synced the Mac CopyURL shortcuts: Option+A sends to Gemini and Option+Z sends to the Aside panel. The browser extension copies on macOS and leaves delivery to Hammerspoon.|Preserve the working shortcut routing without copying personal Hammerspoon automation into Git.|
 
 ## Diagnostic flags
 - **Extension**: set `localStorage.__copyurlDebug = "1"` on a youtube.com page (persisted). Enables ring buffer at `window.__copyurlLog` (last 200 events) and `console.debug("[CopyURL]", ...)` output. Title beacon is **always on** (cheap, invisible suffix using zero-width char + tag).
@@ -166,19 +167,25 @@ The e2e tests read the prompt wording from `content.js` (`readPasteSuffix()`) in
 <!-- This block is regenerated by .githooks/pre-commit on every commit.
      Do not edit by hand — your changes will be overwritten. -->
 
-**Last updated:** `2026-12-24T13:56:36Z`
+**Last updated:** `2026-12-24T14:13:39Z`
 
 **Recent commits (last 5 on HEAD):**
 
+- `c33d19f` fix(mac): prefer a visible Gemini window _(17 minutes ago)_
 - `e96cc3a` docs: add author records (why.md, log.md) _(2 weeks ago)_
 - `bec88b5` feat(omp): auto-commit + push hook for meaningful, verified changes _(8 weeks ago)_
 - `531330e` fix(copy): watch-page fallback in the extension + latency/failure fixes in AHK _(8 weeks ago)_
 - `39e42f9` fix(linux): say "that page is not YouTube" instead of blaming the split view _(8 weeks ago)_
-- `f28f060` ci(macos): run the drift check with seeded fixtures (closes #4) _(8 weeks ago)_
 
 **Files in the pending commit:**
 
 - `CLAUDE.md`
+- `content.js`
+- `docs/contract.md`
+- `docs/troubleshooting.md`
 - `Mac/check_live_sync.sh`
 - `Mac/hammerspoon/init.lua`
+- `Mac/README.md`
+- `README.md`
+- `tests/e2e/run_e2e.mjs`
 <!-- AUTO:RECENT-ACTIVITY:END -->
