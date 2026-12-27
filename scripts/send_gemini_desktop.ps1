@@ -50,7 +50,9 @@ function Wait-ForUiState([scriptblock]$Probe, [string]$TimeoutMessage) {
         catch [System.Windows.Automation.ElementNotAvailableException] {
             # Gemini can replace its accessibility elements while rendering. Query afresh.
         }
-        Start-Sleep -Milliseconds 100
+        # React to a warm composer faster without polling a cold app this often.
+        $pollMs = if ($timer.ElapsedMilliseconds -lt 250) { 30 } else { 100 }
+        Start-Sleep -Milliseconds $pollMs
     }
     throw $TimeoutMessage
 }

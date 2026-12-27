@@ -24,7 +24,7 @@
 ;    2. Hover the AHK tray icon — tooltip shows "YouTube-to-Gemini Helper <version>".
 ;    3. copyurl_log.txt — a "Script loaded. version=..." line is written on (re)load.
 ; =============================================================================
-kScriptVersion := "2026-11-01.2"
+kScriptVersion := "2026-12-26.1"
 
 ; Buffer one extra Alt+A press while a handler is running (otherwise it's silently dropped
 ; on a slow Gemini activation, which makes consecutive copies look like "the wrong URL pasted").
@@ -86,15 +86,10 @@ kCopyMaxAttempts := 2
 ; browser doesn't have the extension installed.
 kFastFailOnNoBeacon := true
 
-; Keep the YouTube tab in the foreground this long (ms) after a successful copy
-; before switching to Gemini, so the content-script "Copied!" bubble (the one
-; anchored just above the hovered thumbnail) is actually visible. The bubble
-; fades in over ~200 ms, so values below ~500 ms only flash briefly. Applied in
-; the common section, so BOTH the fast path and the slow/activation path show it.
-; This is the user's preferred confirmation (it appears right over the thumbnail).
-; Trade-off: this adds the dwell to the time-to-paste. Lower it if your YouTube
-; tab sits on a separate monitor (then the bubble is visible without any dwell).
-kToastDwellMs := 700
+; Keep the thumbnail's "Copied!" bubble visible before the handoff. The ~200 ms
+; fade-in leaves time to read it; clipboard validation and Alt release run during
+; this display window rather than adding a second wait afterward.
+kToastDwellMs := 450
 
 ; Draw an AHK-native "Copied!" toast near the press-time cursor on every
 ; successful copy. Disabled by default: it duplicated the content-script bubble
@@ -426,6 +421,18 @@ FindGeminiWindow() {
     }
     return 0
 }
+; Verify foreground activation instead of paying AutoHotkey's default sleep
+; after each windowing call. Keep the normal delay for other window operations.
+ActivateForHandoff(hwnd) {
+    priorDelay := SetWinDelay(0)
+    try {
+        WinActivate(hwnd)
+        return WinWaitActive(hwnd,, 2)
+    } finally {
+        SetWinDelay(priorDelay)
+    }
+}
+
 GeminiUiSend(gemHwnd, payloadPath, startNewChat) {
     global kGeminiUiHelper
     statusPath := A_Temp "\gemini_status_" . DllCall("GetCurrentProcessId") . "_" . A_TickCount . ".txt"
@@ -829,10 +836,8 @@ SyncChromiumHoverAtScreenPoint(topHwnd, sx, sy, light := false) {
     cx := NumGet(pt, 0, "Int")
     cy := NumGet(pt, 4, "Int")
     if (light) {
-        ; Fast path: only needs content.js to RECORD the press-time point (a single
-        ; WM_MOUSEMOVE updates its lastClientX/Y), so skip the ~105 ms multi-delta
-        ; hover-intent loop. Two posts 12 ms apart so the browser's message loop has
-        ; certainly dispatched the first one before F24 is sent.
+        ; A WM_MOUSEMOVE is enough to record the press-time point. Give Chromium
+        ; a turn to dispatch it; reserve the longer jitter for recovery.
         PostMouseMove(render, cx, cy)
         Sleep(12)
         PostMouseMove(render, cx, cy)
@@ -1166,8 +1171,7 @@ RunFlow(target) {
             hwnd := cand.hwnd
             pickedExe := cand.exe
             DebugLog("Trying candidate #" . _ci . " exe=" . pickedExe . " title=" . SubStr(cand.title, 1, 160))
-            WinActivate(hwnd)
-            if !WinWaitActive(hwnd,, 2) {
+            if !ActivateForHandoff(hwnd) {
                 DebugLog("WinWaitActive timed out for hwnd=" . hwnd)
                 continue
             }
@@ -1187,10 +1191,14 @@ RunFlow(target) {
                 ; moved the mouse after Windows Alt+A, content.js would copy the video
                 ; they moved ONTO instead of the one they started on. We do NOT
                 ; move the real OS cursor here, so the user's hand isn't fought.
-                SyncChromiumHoverAtScreenPoint(hwnd, origX, origY)
-                Sleep(40)
-                SyncChromiumHoverAtScreenPoint(hwnd, origX, origY)
-                Sleep(100)
+                if (attempt = 1) {
+                    SyncChromiumHoverAtScreenPoint(hwnd, origX, origY, true)
+                } else {
+                    SyncChromiumHoverAtScreenPoint(hwnd, origX, origY)
+                    Sleep(40)
+                    SyncChromiumHoverAtScreenPoint(hwnd, origX, origY)
+                    Sleep(100)
+                }
                 DebugLog("Copy attempt " . attempt . " on " . pickedExe)
                 res := TryCopyOnce(kCopyAttemptTimeoutMs, hwnd)
                 if (res.ok) {
@@ -1238,25 +1246,7 @@ RunFlow(target) {
         return
     }
 
-    ; Make sure Alt is fully released before we drive Gemini with Ctrl+A/Ctrl+V/
-    ; Enter — a still-held Alt would turn those into Alt-chords. The slow path
-    ; already KeyWaited above; the fast path skipped it (deliberately), so wait
-    ; here. The copy is already done, so a moving mouse no longer matters.
-    KeyWait("LAlt", "T0.4")
-    KeyWait("RAlt", "T0.4")
-
-    ; Reliable, browser-independent "Copied!" confirmation drawn by AHK itself,
-    ; near where the cursor was when Alt+A was pressed.
-    if (kAhkToast)
-        ShowCopiedToast("Copied!", origX, origY)
-
-    ; Optional extra: keep the YouTube tab in front so the browser's own
-    ; content-script bubble lingers too (defaults to 0 = off; the AHK toast above
-    ; is the primary confirmation).
-    if (kToastDwellMs > 0)
-        Sleep(kToastDwellMs)
-
-    Sleep(60)
+    copiedAt := A_TickCount
     clipUrl := A_Clipboard
     ; If the clipboard doesn't look right yet, give it a brief grace period —
     ; another script's clipboard write can race ours by a few ms.
@@ -1277,8 +1267,28 @@ RunFlow(target) {
         return
     }
     DebugLog("Got URL: " . clipUrl)
+    if (kAhkToast)
+        ShowCopiedToast("Copied!", origX, origY)
+    if (target != "aside") {
+        VerboseLog("stage:find_gemini")
+        gem := FindGeminiWindow()
+        if !gem {
+            DebugLog("Gemini desktop app or Chrome PWA not found; left URL on clipboard.")
+            return
+        }
+    }
+
+    ; Let Alt go before switching focus or sending paste keys. This work runs
+    ; inside the toast dwell; only sleep for whatever display time remains.
+    KeyWait("LAlt", "T0.4")
+    KeyWait("RAlt", "T0.4")
+    remainingDwell := kToastDwellMs - (A_TickCount - copiedAt)
+    if (remainingDwell > 0)
+        Sleep(remainingDwell)
+
+    payload := clipUrl . kGeminiPasteSuffix
     if (target = "aside") {
-        res := SendAsidePanel(pickedHwnd, clipUrl . kGeminiPasteSuffix, clipUrl)
+        res := SendAsidePanel(pickedHwnd, payload, clipUrl)
         A_Clipboard := clipUrl
         if !res.ok {
             TrayTip("Aside side panel send failed: " . res.status, "YouTube-to-Gemini Helper")
@@ -1287,30 +1297,18 @@ RunFlow(target) {
         DebugLog("Sent to Aside side panel.")
         return
     }
-    if (kGeminiPasteSuffix != "")
-        A_Clipboard := clipUrl . kGeminiPasteSuffix
-    VerboseLog("stage:find_gemini")
-    gem := FindGeminiWindow()
-    if !gem {
-        DebugLog("Gemini desktop app or Chrome PWA not found; left URL on clipboard.")
-        A_Clipboard := clipUrl
-        return
-    }
     gemHwnd := gem.hwnd
     VerboseLog("stage:activate_gemini target=" . gem.target . " hwnd=" . gemHwnd)
     tAct := A_TickCount
-    WinActivate(gemHwnd)
-    if !WinWaitActive(gemHwnd,, 2) {
+    if !ActivateForHandoff(gemHwnd) {
         DebugLog("WinWaitActive(Gemini) timed out after " . (A_TickCount - tAct) . " ms.")
-        A_Clipboard := clipUrl
         return
     }
     VerboseLog("stage:gemini_active elapsed=" . (A_TickCount - tAct))
-    ; Gemini desktop app (Electron): fill the composer and press Send through
-    ; Windows UI Automation. Pixel scanning/posted clicks only fit the Chrome PWA.
+    ; Gemini desktop app (Electron): UI Automation fills and submits directly.
+    ; The clipboard stays on the plain URL; only keyboard paste needs a rewrite.
     if (gem.target = "desktop") {
-        result := SendGeminiDesktop(gemHwnd, clipUrl . kGeminiPasteSuffix, kGeminiNewChatEachTime)
-        A_Clipboard := clipUrl
+        result := SendGeminiDesktop(gemHwnd, payload, kGeminiNewChatEachTime)
         if !result.ok {
             DebugLog("Gemini desktop send failed: " . result.status)
             TrayTip("Gemini desktop send failed: " . result.status, "YouTube-to-Gemini Helper")
@@ -1375,11 +1373,7 @@ RunFlow(target) {
     ; Too short a gap and Enter just inserts a newline (or is ignored).
     SendInput("^a")
     Sleep(40)
-    ; Re-assert clipboard right before paste in case anything raced it.
-    if (kGeminiPasteSuffix != "")
-        A_Clipboard := clipUrl . kGeminiPasteSuffix
-    else
-        A_Clipboard := clipUrl
+    A_Clipboard := payload
     Sleep(25)
     SendInput("^v")
     Sleep(700)  ; let React commit the paste + enable the send button

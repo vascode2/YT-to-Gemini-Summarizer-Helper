@@ -188,8 +188,11 @@ export default function autoCommitPush(pi) {
       if (up.code !== 0) return say(ctx, `committed ${sha}; no upstream branch, not pushed`, "warning");
       const push = await git(root, "push");
       if (push.code !== 0) {
-        const why = (push.stderr || push.stdout).trim().split("\n").filter((l) => /rejected|error|fatal/i.test(l))[0] || "push failed";
-        return say(ctx, `committed ${sha} but push failed: ${why}. Pull/rebase, then push manually.`, "error");
+        const lines = (push.stderr || push.stdout).trim().split(/\r?\n/);
+        const why = lines.find((l) => /rejected|error|fatal/i.test(l)) || "no diagnostic from Git";
+        const behind = lines.some((l) => /\[rejected\].*\((fetch first|non-fast-forward)\)/i.test(l));
+        const next = behind ? "Integrate the upstream changes before retrying git push." : "Resolve the Git error above, then retry git push.";
+        return say(ctx, `committed ${sha}; push failed: ${why}\n${next}`, "error");
       }
       say(ctx, `committed + pushed ${sha}: ${subject(files)}`);
     } catch (err) {
