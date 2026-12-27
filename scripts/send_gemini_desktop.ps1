@@ -12,28 +12,47 @@ param(
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+$ae = [System.Windows.Automation.AutomationElement]
+$ct = [System.Windows.Automation.ControlType]
 $scope = [System.Windows.Automation.TreeScope]::Descendants
+$editCondition = [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $ct::Edit)
+$valuePattern = [System.Windows.Automation.ValuePattern]::Pattern
+$invokePattern = [System.Windows.Automation.InvokePattern]::Pattern
 $timeoutMs = 8000
 
-function Find-Element($Root, [System.Windows.Automation.ControlType]$Type, [scriptblock]$Match) {
-    $condition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty, $Type)
-    foreach ($candidate in $Root.FindAll($scope, $condition)) {
-        if (& $Match $candidate) { return $candidate }
-    }
-    return $null
+function New-EnabledControlCondition([System.Windows.Automation.ControlType]$Type, [string]$Name) {
+    return [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@(
+        [System.Windows.Automation.PropertyCondition]::new($ae::ControlTypeProperty, $Type)
+        [System.Windows.Automation.PropertyCondition]::new($ae::NameProperty, $Name)
+        [System.Windows.Automation.PropertyCondition]::new($ae::IsEnabledProperty, $true)
+    ))
 }
 
-function Find-Composer($Root) {
-    return Find-Element $Root ([System.Windows.Automation.ControlType]::Edit) {
-        param($element)
-        $element.Current.ClassName.Contains('ql-editor') -or $element.Current.Name -eq 'Ask Gemini' -or $element.Current.Name -eq 'Enter a prompt for Gemini'
+function Get-Composer($Root) {
+    foreach ($element in $Root.FindAll($scope, $editCondition)) {
+        $info = $element.Current
+        if ($info.Name -ne 'Ask Gemini' -and $info.Name -ne 'Enter a prompt for Gemini' -and -not ([string]$info.ClassName).Contains('ql-editor')) { continue }
+        $pattern = $null
+        if ($element.TryGetCurrentPattern($valuePattern, [ref]$pattern)) {
+            return @{ Element = $element; Pattern = $pattern }
+        }
     }
 }
 
-function Read-Composer($Root) {
-    $element = Find-Composer $Root
-    if (-not $element) { throw 'Gemini desktop composer was not found.' }
-    return @{ Element = $element; Value = [string]$element.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+function Wait-ForUiState([scriptblock]$Probe, [string]$TimeoutMessage) {
+    # Stopwatch is monotonic and available in Windows PowerShell 5.1 (TickCount64 is not).
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($timer.ElapsedMilliseconds -lt $timeoutMs) {
+        try {
+            $result = & $Probe
+            if ($result) { return $result }
+        }
+        catch [System.Windows.Automation.ElementNotAvailableException] {
+            # Gemini can replace its accessibility elements while rendering. Query afresh.
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    throw $TimeoutMessage
 }
 
 function Test-ComposerEmpty([string]$value) {
@@ -42,49 +61,54 @@ function Test-ComposerEmpty([string]$value) {
 }
 
 try {
-    $root = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]$WindowHandle)
+    $root = $ae::FromHandle([IntPtr]$WindowHandle)
     if (-not $root -or $root.Current.Name -ne 'Gemini') { throw 'Gemini desktop window handle is invalid.' }
-    $composerState = Read-Composer $root
-    $composer = $composerState.Element
-
-    if ($StartNewChat) {
-        $newChat = Find-Element $root ([System.Windows.Automation.ControlType]::Hyperlink) { param($element) $element.Current.Name -eq 'New chat' }
-        if (-not $newChat) { throw 'Gemini desktop New chat control was not found.' }
-        $newChat.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-        Start-Sleep -Milliseconds 400
-        $composerState = Read-Composer $root
-        $composer = $composerState.Element
-    }
 
     $payload = [IO.File]::ReadAllText($PayloadPath, [Text.Encoding]::UTF8).Trim()
     if ([string]::IsNullOrWhiteSpace($payload)) { throw 'Gemini desktop payload is empty.' }
 
-    $composer.SetFocus()
-    $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($payload)
-    $deadline = [Environment]::TickCount64 + $timeoutMs
-    do {
-        Start-Sleep -Milliseconds 100
-        $composerState = Read-Composer $root
-    } while ($composerState.Value.Trim() -ne $payload -and [Environment]::TickCount64 -lt $deadline)
-    if ($composerState.Value.Trim() -ne $payload) { throw 'Gemini desktop composer did not receive the complete prompt.' }
+    if ($StartNewChat) {
+        $newChatCondition = New-EnabledControlCondition $ct::Hyperlink 'New chat'
+        $newChat = Wait-ForUiState { $root.FindFirst($scope, $newChatCondition) } 'Gemini desktop New chat control did not become ready.'
+        $newChat.GetCurrentPattern($invokePattern).Invoke()
+        Start-Sleep -Milliseconds 400 # Let the new chat replace the previous composer.
+    }
 
-    $sendButton = Find-Element $root ([System.Windows.Automation.ControlType]::Button) { param($element) $element.Current.Name -eq 'Send message' }
-    if (-not $sendButton) { throw 'Gemini desktop Send message button was not found; prompt remains in the composer.' }
-    if (-not $sendButton.Current.IsEnabled) { throw 'Gemini desktop Send message button is disabled; prompt remains in the composer.' }
+    # An active Electron window can still be loading its accessibility tree.
+    $null = Wait-ForUiState {
+        $state = Get-Composer $root
+        if ($state -and $state.Element.Current.IsEnabled -and -not $state.Pattern.Current.IsReadOnly) {
+            $state.Element.SetFocus()
+            $state.Pattern.SetValue($payload)
+            $true
+        }
+    } 'Gemini desktop composer did not become ready.'
+
+    # Text can be readable before Gemini exposes/enables Send. Only submit while
+    # the composer still contains exactly our prompt, and never retry the Send itself.
+    $sendCondition = New-EnabledControlCondition $ct::Button 'Send message'
+    $readyToSend = Wait-ForUiState {
+        $state = Get-Composer $root
+        if ($state -and ([string]$state.Pattern.Current.Value).Trim() -ceq $payload) {
+            $button = $root.FindFirst($scope, $sendCondition)
+            $send = $null
+            if ($button -and $button.TryGetCurrentPattern($invokePattern, [ref]$send)) {
+                @{ Composer = $state; Send = $send }
+            }
+        }
+    } 'Gemini desktop did not show an enabled Send message button with the complete prompt.'
 
     if ($PrepareOnly) {
-        $composer.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue('')
+        $readyToSend.Composer.Pattern.SetValue('')
         [IO.File]::WriteAllText($StatusPath, 'prepared', [Text.Encoding]::ASCII)
         exit 0
     }
 
-    $sendButton.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-    $deadline = [Environment]::TickCount64 + $timeoutMs
-    do {
-        Start-Sleep -Milliseconds 100
-        $composerState = Read-Composer $root
-    } while (-not (Test-ComposerEmpty $composerState.Value) -and [Environment]::TickCount64 -lt $deadline)
-    if (-not (Test-ComposerEmpty $composerState.Value)) { throw 'Gemini desktop did not clear the composer after Send.' }
+    $readyToSend.Send.Invoke()
+    $null = Wait-ForUiState {
+        $state = Get-Composer $root
+        $state -and (Test-ComposerEmpty ([string]$state.Pattern.Current.Value))
+    } 'Gemini desktop did not clear the composer after Send.'
 
     [IO.File]::WriteAllText($StatusPath, 'sent', [Text.Encoding]::ASCII)
     exit 0
